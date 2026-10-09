@@ -1,0 +1,154 @@
+# arsenal-mcp
+
+**Plug any AI into a full offensive-security workstation.** Claude, Codex, Gemini, Cursor, a
+local model: if it speaks [MCP](https://modelcontextprotocol.io), it gets a real shell on your
+Kali / Parrot / any Linux box, long-running jobs, clean output and an evidence log.
+
+No allowlists, no blocked tools, no "are you sure?". The project doesn't decide what you may
+test. Your program's rules and the law do. You're the operator.
+
+## Why another Kali MCP
+
+| | typical wrapper | arsenal-mcp |
+|---|---|---|
+| Shell access | often a restricted subset | full shell (`run`), plus typed shortcuts |
+| Timeout / cancel | kills the shell, **children keep scanning** | kills the whole process group |
+| Long scans | block the session, get cut at a fixed timeout | turn into background jobs you poll |
+| Output | raw ANSI and progress bars, unbounded | cleaned, head+tail capped, full log on disk |
+| Evidence | none | `audit.jsonl`: timestamps with UTC offset, exact command, exit code, SHA-256 of output |
+| Network exposure | HTTP API on `localhost:5000`, often no auth | **no listening port**: stdio, reached over SSH |
+| Adding a tool | edit Python on both sides | 4 lines of TOML |
+
+## Quick start
+
+### 1. Install on the attack box
+
+```bash
+pipx install git+https://github.com/<you>/arsenal-mcp
+arsenal-mcp --self-test     # exercises the real execution path
+arsenal-mcp --list-tools    # [x] = installed and exposed
+```
+
+### 2. Connect your AI
+
+Same machine: the command is `arsenal-mcp`. Attack box in a VM or VPS: launch it over SSH
+(`-T`, no TTY). Every client below gets the same tools.
+
+**Claude Code**
+```bash
+claude mcp add arsenal -- ssh -T user@attackbox '~/.local/bin/arsenal-mcp'
+```
+
+**Codex CLI** (`~/.codex/config.toml`)
+```toml
+[mcp_servers.arsenal]
+command = "ssh"
+args = ["-T", "user@attackbox", "~/.local/bin/arsenal-mcp"]
+```
+
+**Claude Desktop, Cursor, Gemini CLI, Windsurf and most other clients** (JSON `mcpServers`)
+```json
+{
+  "mcpServers": {
+    "arsenal": {
+      "command": "ssh",
+      "args": ["-T", "user@attackbox", "~/.local/bin/arsenal-mcp"]
+    }
+  }
+}
+```
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `run` | Any shell command: pipes, redirects, scripts, anything installed |
+| `nmap`, `ffuf`, `nuclei`, `httpx`, `subfinder`, `katana`, `gobuster`, `feroxbuster`, `whatweb`, `wafw00f`, `nikto`, `wpscan`, `sqlmap`, `hydra` | Typed shortcuts with low-noise defaults. Only the ones installed show up |
+| `job_status` / `job_output` / `job_cancel` / `job_list` | Follow, page through, or stop background jobs |
+| `health` | Self-test of the engine plus which tools are installed |
+| `egress_info` | Interfaces, route to the internet, public IP: check your VPN before you start |
+
+Every command call waits up to `wait` seconds (default 60). If the command is still running,
+you get `status: "running"` and a `job_id` while it keeps going. Shortcut tools take `target`,
+`args` (appended to the defaults) and `replace_defaults`.
+
+## Add your own tools
+
+Drop a `~/.config/arsenal-mcp/tools.toml`:
+
+```toml
+[dalfox]
+description = "XSS scanner. Target: URL with parameters."
+argv = ["dalfox", "url", "{target}", "{args}"]
+default_args = "--silence"
+
+[nmap]                      # override part of a built-in
+default_args = "-sV -T2 -Pn"
+
+[hydra]
+enabled = false             # hide a built-in
+```
+
+| Field | Meaning |
+|---|---|
+| `description` | What the model reads to decide when to use it |
+| `argv` | Template. `{target}` is replaced; `{args}` expands to default_args + the model's args |
+| `default_args` | Defaults the model can extend or replace |
+| `binary` | Executable to look for, if not `argv[0]` |
+| `destructive` | Hint for clients that ask before risky calls. Never enforced here |
+
+## Configuration
+
+All optional, via environment variables:
+
+| Variable | Default | |
+|---|---|---|
+| `ARSENAL_WAIT` | `60` | Seconds a call waits before returning a job id |
+| `ARSENAL_TIMEOUT` | `0` | Hard kill per job, in seconds (0 = no limit) |
+| `ARSENAL_MAX_OUTPUT` | `20000` | Characters of stdout returned inline (0 = no cap) |
+| `ARSENAL_HOME` | `~/.local/share/arsenal-mcp` | Job logs and `audit.jsonl` |
+| `ARSENAL_WORKDIR` | `~` | Default working directory |
+| `ARSENAL_SHELL` | `bash` | Shell behind `run` |
+| `ARSENAL_AUDIT` | `1` | Write the evidence log |
+| `ARSENAL_KILL_ON_EXIT` | `1` | Stop running jobs when the session ends |
+| `ARSENAL_TOOLS` | `~/.config/arsenal-mcp/tools.toml` | Custom catalog |
+| `ARSENAL_IP_ECHO_URL` | `https://api.ipify.org` | Used by `egress_info`; empty disables it |
+
+Over SSH, set them inline: `ssh -T user@box 'ARSENAL_WAIT=120 ~/.local/bin/arsenal-mcp'`.
+
+## Recommended setup
+
+None of this limits what you can do. It keeps other people out of your box.
+
+- **Dedicated user.** Need raw-socket scans without root? Give nmap capabilities instead of
+  sudo: `sudo setcap cap_net_raw,cap_net_admin+eip "$(command -v nmap)"`.
+- **Lock the SSH key to the server.** In that user's `authorized_keys`:
+  `restrict,command="/home/arsenal/.local/bin/arsenal-mcp" ssh-ed25519 AAAA... arsenal`.
+  The key can only start arsenal-mcp: no interactive shell, no tunnels.
+- **Disposable box.** A VM with a snapshot, or a throwaway VPS.
+
+## Security model
+
+What it does for you:
+- No network listener, so there's nothing for a malicious page to reach through DNS rebinding.
+- Children get `/dev/null` as stdin and never see the MCP stream.
+- Timeouts, cancels and session end take down whole process groups, so you get no ghost scans.
+- Server instructions tell the model that tool output is untrusted data.
+
+What it doesn't do: anyone who can start it has a shell as that user. That's the point, so
+guard the SSH key. An LLM reading hostile pages can still be prompt-injected. Your client's
+approval settings are the real control over what it runs.
+
+## Legal
+
+For authorized security testing only: systems you own, bug bounty programs within their scope
+and rules, engagements with written permission, CTFs. You are responsible for how you use it.
+
+## Credits
+
+Inspired by [MCP-Kali-Server](https://github.com/Wh0am123/MCP-Kali-Server) by Yousof Nahya.
+arsenal-mcp is a from-scratch rewrite.
+
+## License
+
+MIT

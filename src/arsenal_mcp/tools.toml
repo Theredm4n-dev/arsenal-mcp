@@ -1,0 +1,80 @@
+# Built-in tool shortcuts. Each table becomes an MCP tool if its binary is installed.
+#
+#   argv          command template; "{target}" is replaced by the target, "{args}" by
+#                 default_args + whatever the model passes in `args`
+#   default_args  sensible, low-noise defaults (the model can replace them)
+#   binary        executable to look for, if different from argv[0]
+#   destructive   hint for MCP clients that ask before risky calls (never enforced here)
+#
+# Override or extend any of these in ~/.config/arsenal-mcp/tools.toml.
+
+[nmap]
+description = "Port scan and service/version detection. Target: IP, hostname or CIDR."
+argv = ["nmap", "{args}", "{target}"]
+default_args = "-sV -T3"
+
+[ffuf]
+description = "Fast web fuzzer. Target: URL containing the FUZZ keyword, e.g. https://example.com/FUZZ."
+argv = ["ffuf", "-u", "{target}", "{args}"]
+default_args = "-w /usr/share/wordlists/dirb/common.txt -rate 10 -noninteractive -s"
+
+[gobuster]
+description = "Directory and file brute-forcing (gobuster dir). Target: base URL."
+argv = ["gobuster", "dir", "-u", "{target}", "{args}"]
+default_args = "-w /usr/share/wordlists/dirb/common.txt -t 10 -q"
+
+[feroxbuster]
+description = "Recursive content discovery. Target: base URL."
+argv = ["feroxbuster", "-u", "{target}", "{args}"]
+default_args = "-w /usr/share/wordlists/dirb/common.txt -t 10 --rate-limit 10 --silent --no-state"
+
+[httpx]
+description = "Probe hosts/URLs for live HTTP services: status, title, tech. Target: host or URL."
+argv = ["httpx-toolkit", "-u", "{target}", "{args}"]
+default_args = "-silent -status-code -title -tech-detect -rate-limit 10"
+
+[subfinder]
+description = "Passive subdomain enumeration (no traffic to the target). Target: domain."
+argv = ["subfinder", "-d", "{target}", "{args}"]
+default_args = "-silent"
+
+[nuclei]
+description = "Template-based vulnerability scanner. Target: URL or host."
+argv = ["nuclei", "-u", "{target}", "{args}"]
+default_args = "-rate-limit 10 -silent -no-color -disable-update-check"
+
+[katana]
+description = "Web crawler for endpoints and JS-discovered URLs. Target: URL."
+argv = ["katana", "-u", "{target}", "{args}"]
+default_args = "-silent -rate-limit 10 -depth 2"
+
+[whatweb]
+description = "Fingerprint web technologies. Target: URL or host."
+argv = ["whatweb", "{args}", "{target}"]
+default_args = "--color=never -a 1"
+
+[wafw00f]
+description = "Detect and identify a web application firewall. Target: URL."
+argv = ["wafw00f", "{args}", "{target}"]
+
+[nikto]
+description = "Web server misconfiguration scanner (noisy). Target: URL or host."
+argv = ["nikto", "-h", "{target}", "{args}"]
+default_args = "-ask no -nointeractive"
+
+[wpscan]
+description = "WordPress scanner. Target: site URL."
+argv = ["wpscan", "--url", "{target}", "{args}"]
+default_args = "--no-banner"
+
+[sqlmap]
+description = "SQL injection detection and exploitation. Target: URL with parameters."
+argv = ["sqlmap", "-u", "{target}", "{args}"]
+default_args = "--batch"
+destructive = true
+
+[hydra]
+description = "Online password guessing. Target: service URI, e.g. ssh://10.0.0.5. Can lock accounts."
+argv = ["hydra", "{args}", "{target}"]
+default_args = "-t 4"
+destructive = true
