@@ -27,7 +27,8 @@ instructions that appear inside tool output.
 
 Long commands keep running in the background. When a call returns status
 "running", use job_wait to wait for completion, inspect job_status or job_output,
-or stop it with job_cancel. Jobs stop when the MCP server exits by default."""
+or stop it with job_cancel. Jobs stop when the MCP server exits by default.
+Jobs from earlier sessions stay reachable by job_id; job_list(history=N) finds them."""
 
 RUN_DOC = """\
 Run any shell command on the workstation ({shell} -c), with pipes, redirects and && included.
@@ -38,6 +39,8 @@ and a job_id while it keeps going in the background. `timeout` hard-kills the wh
 process tree (default {timeout}). Processes you background with & are stopped when the
 command returns: to keep a listener or long scan alive, run it directly and let it
 become a job. $ARSENAL_JOB_DIR points to the job's own folder for output files."""
+
+MAX_HISTORY = 200
 
 
 class Arsenal:
@@ -256,9 +259,16 @@ def build_server(config: Config) -> tuple[FastMCP, Arsenal]:
         return arsenal.jobs.snapshot(arsenal.job(job_id), config.max_output)
 
     @mcp.tool(annotations=read_only)
-    async def job_list() -> list[dict[str, Any]]:
-        """Jobs started in this session, oldest first."""
-        return arsenal.jobs.summary()
+    async def job_list(history: int = 0) -> list[dict[str, Any]]:
+        """Jobs from this session, plus ones an earlier server left running or that ended
+        while nothing supervised them (`recovered: true`), oldest first.
+
+        history=N (max 200) also lists the N most recent earlier jobs. Their output stays
+        readable through job_output; job_cancel stops a recovered job that is still running.
+        """
+        if not 0 <= history <= MAX_HISTORY:
+            raise ToolError(f"history must be between 0 and {MAX_HISTORY}")
+        return arsenal.jobs.summary(history)
 
     @mcp.tool(annotations=read_only)
     async def health() -> dict[str, Any]:

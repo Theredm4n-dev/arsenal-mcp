@@ -91,10 +91,25 @@ buffered/silent tools may be working without observable output. These fields are
 heartbeat or a completion percentage. They are observations of mutable local files, not
 authenticated telemetry.
 
+**D11: Jobs outlive the server's memory.**
+A reconnect or crash used to hide every earlier job, even though its logs were still on disk.
+Each job now writes `process.json` (PID, process start time, boot ID, and the same for the
+server that owns it) and, when it ends, `result.json` before the audit `end` record. A new
+server indexes unfinished jobs at startup and loads any other job by ID on demand. A recovered
+group counts as alive only if the boot ID matches and the PID still has the recorded start
+time (or has exited while its group lives on: Linux does not reuse a PID still serving as a
+process group ID). Anything unverifiable is never signalled. A job whose server is gone and
+that ended unobserved is closed as `lost` with no exit code or end time; an atomic exclusive
+write of `result.json` lets exactly one server record it. Jobs of another live server are
+shown, but that server records their end. `ARSENAL_KILL_ON_EXIT` applies only to jobs the
+exiting server spawned. *Trade-off:* Linux `/proc` only; the job ID format is validated
+before touching the filesystem; output of adopted jobs has no exit code.
+
 ## Testing strategy
 
 - `tests/test_jobs.py`: engine behaviour against real processes, including the regression
-  tests for orphaned children (timeout, cancel, leftovers, session exit).
+  tests for orphaned children (timeout, cancel, leftovers, session exit) and for jobs left
+  behind by an earlier server (adoption, `lost`, PID reuse, reboot, a second live server).
 - `tests/test_output.py`, `tests/test_catalog.py`: pure functions.
 - `tests/test_server.py`: tool registration and an end-to-end `call_tool`.
 - POSIX only. Process groups don't exist on Windows, so tests run on Linux.

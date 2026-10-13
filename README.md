@@ -88,6 +88,24 @@ completion percentage. Silent tools and buffered output can make an active job l
 The last-output fields are null until either stream has content; elapsed/idle values stop
 advancing when the job ends. Use `job_output` for the full output, including stderr progress.
 
+### Jobs across sessions
+
+Job output lives on disk, so it survives the server. After a reconnect, `job_status`,
+`job_output` and `job_wait` accept any earlier `job_id`, and `job_list(history=N)` lists the
+N most recent earlier jobs. A new server also picks up what the previous one left unfinished
+(`recovered: true` in the listing):
+
+- **Still running** (the old server ran with `ARSENAL_KILL_ON_EXIT=0`, or died): shown as
+  `running`; `job_wait` follows it and `job_cancel` stops its whole process group.
+- **Ended while nothing was watching:** closed once as `lost`, with output hashes in the
+  audit log but no exit code or end time, because nobody saw it exit.
+- **Owned by another live server** (two clients on one box): shown, but its own server
+  records how it ends.
+
+Before signalling a recovered job, the server checks the boot ID and the process start time,
+so a recycled PID or a reboot never gets an unrelated process killed. `ARSENAL_KILL_ON_EXIT`
+only stops jobs the exiting server started itself.
+
 ## Add your own tools
 
 Drop a `~/.config/arsenal-mcp/tools.toml`:

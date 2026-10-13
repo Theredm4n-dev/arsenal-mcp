@@ -3,6 +3,9 @@
 The process group is what makes timeouts and cancels honest. Killing only the
 direct child (what most wrappers do) leaves pipelines and `&` children alive,
 which in a pentest means a scan you think you stopped keeps hitting the target.
+
+Jobs outlive the server that started them on disk. A later server indexes what an
+earlier one left unfinished (see D11): still running, or ended with nobody recording it.
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import secrets
 import shlex
 import signal
@@ -27,11 +31,19 @@ from .output import excerpt
 log = logging.getLogger(__name__)
 
 RUNNING = "running"
+LOST = "lost"  # ended while no server supervised it: exit code and end time unknown
+UNKNOWN = "unknown"  # left by a version that didn't record enough to tell
+JOB_ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
+POLL_SECONDS = 0.5
 
 
 def now_iso() -> str:
     """Local time with UTC offset: what a triager needs to match your traffic to their logs."""
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _iso(ts: float | None) -> str | None:
+    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds") if ts else None
 
 
 def _group_alive(pgid: int) -> bool:
@@ -64,6 +76,54 @@ def _digest(path: Path) -> tuple[int, str]:
     return size, sha.hexdigest()
 
 
+def _boot_id() -> str | None:
+    """Changes on every boot: a PID recorded in another boot never names the same process."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip() or None
+    except OSError:
+        return None
+
+
+def _proc_start(pid: int) -> int | None:
+    """Start time in clock ticks since boot. With the boot id it pins down one process."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])  # field 22; fields 1-2 precede ")"
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _write_json(path: Path, data: dict[str, Any], *, exclusive: bool = False) -> bool:
+    """Write atomically. exclusive=True succeeds only for the first writer; others get False."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(3)}")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        if exclusive:
+            os.link(tmp, path)  # refuses to replace: two servers can't both close one job
+        else:
+            os.replace(tmp, path)
+    except FileExistsError:
+        return False
+    finally:
+        tmp.unlink(missing_ok=True)
+    return True
+
+
+def _epoch(iso: Any) -> float | None:
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
 @dataclass(eq=False)
 class Job:
     id: str
@@ -79,6 +139,8 @@ class Job:
     error: str | None = None
     ended: float | None = None
     pid: int | None = None
+    recovered: bool = False  # loaded from disk: started by an earlier or another server
+    identity: dict[str, Any] | None = field(default=None, repr=False)  # process.json
     proc: asyncio.subprocess.Process | None = field(default=None, repr=False)
     finished: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     stop_reason: str | None = field(default=None, repr=False)
@@ -92,7 +154,9 @@ class Job:
         return self.dir / "stderr.log"
 
     @property
-    def duration(self) -> float:
+    def duration(self) -> float | None:
+        if self.ended is None and self.status != RUNNING:
+            return None  # ended unobserved: there is no honest end time
         return round((self.ended or time.time()) - self.started, 2)
 
     @property
@@ -108,13 +172,22 @@ class JobManager:
         self.grace = grace
         self.jobs: dict[str, Job] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        self._boot = _boot_id()
+        self._server_start = _proc_start(os.getpid())
+        self._legacy_ends: dict[str, dict[str, Any]] | None = None
         (home / "jobs").mkdir(parents=True, exist_ok=True)
+        self.recover()
 
     def get(self, job_id: str) -> Job:
-        try:
-            return self.jobs[job_id]
-        except KeyError:
-            raise LookupError(f"unknown job_id {job_id!r}") from None
+        """A job from this session, or from disk by id: earlier output stays reachable."""
+        job = self.jobs.get(job_id)
+        if job is None:
+            job = self._load(job_id)
+            if job is None:
+                raise LookupError(f"unknown job_id {job_id!r}")
+            self.jobs[job_id] = job
+        self._refresh(job)
+        return job
 
     async def start(
         self,
@@ -167,11 +240,28 @@ class JobManager:
             return job
 
         job.pid = job.proc.pid  # start_new_session: the child leads a group with pgid == pid
+        if record:
+            self._write_identity(job)
         self._audit("start", job)
         task = asyncio.get_running_loop().create_task(self._supervise(job, timeout))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
         return job
+
+    def _write_identity(self, job: Job) -> None:
+        """Enough for a later server to find this group again, and to know if we still own it."""
+        assert job.pid is not None
+        job.identity = {
+            "pid": job.pid,
+            "proc_start": _proc_start(job.pid),  # our unreaped child: /proc still has it
+            "boot_id": self._boot,
+            "server_pid": os.getpid(),
+            "server_start": self._server_start,
+        }
+        try:
+            _write_json(job.dir / "process.json", job.identity)
+        except OSError as exc:
+            log.warning("could not write process.json: %s", exc)
 
     async def _supervise(self, job: Job, timeout: float) -> None:
         assert job.proc is not None and job.pid is not None
@@ -212,15 +302,40 @@ class JobManager:
 
     async def cancel(self, job_id: str) -> Job:
         job = self.get(job_id)
-        if job.status == RUNNING and job.proc is not None:
-            job.stop_reason = "cancelled"
+        if job.status != RUNNING:
+            return job
+        job.stop_reason = "cancelled"
+        if job.proc is not None:
             await self._terminate(job)
             await job.finished.wait()
+        else:
+            await self._stop_adopted(job)
         return job
+
+    async def _stop_adopted(self, job: Job) -> None:
+        """Stop a group this server didn't spawn, re-checking its identity before every signal."""
+        for sig, patience in ((signal.SIGTERM, self.grace), (signal.SIGKILL, 2.0)):
+            if job.pid is None or not self._job_alive(job):
+                break
+            _signal_group(job.pid, sig)
+            deadline = time.monotonic() + patience
+            while self._job_alive(job) and time.monotonic() < deadline:
+                await asyncio.sleep(0.1)
+        await self.wait(job, 3.0)  # its owner records the end, or we do if it has none
 
     async def wait(self, job: Job, seconds: float) -> None:
         """Block until the job ends or `seconds` pass, whichever comes first."""
         if job.finished.is_set() or seconds <= 0:
+            return
+        if job.proc is None and job.recovered:
+            # not our child, so there is no exit to await: watch it instead
+            deadline = time.monotonic() + seconds
+            while not job.finished.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                await asyncio.sleep(min(POLL_SECONDS, remaining))
+                self._refresh(job)
             return
         try:
             await asyncio.wait_for(job.finished.wait(), seconds)
@@ -228,8 +343,12 @@ class JobManager:
             pass
 
     def kill_all_sync(self, grace: float = 1.0) -> int:
-        """Last-resort cleanup at interpreter exit, when there is no event loop to await on."""
-        running = [j for j in self.jobs.values() if j.status == RUNNING and j.pid]
+        """Last-resort cleanup at interpreter exit, when there is no event loop to await on.
+
+        Only jobs this server spawned: adopted ones were left running on purpose, or still
+        belong to another live server.
+        """
+        running = [j for j in self.jobs.values() if j.status == RUNNING and j.proc is not None]
         for job in running:
             _signal_group(job.pid, signal.SIGTERM)
         deadline = time.monotonic() + grace
@@ -254,6 +373,32 @@ class JobManager:
         if job.proc is not None and job.proc.returncode is not None:
             job.returncode = job.proc.returncode
         job.status = status or job.stop_reason or ("done" if job.returncode == 0 else "failed")
+        self._close(job)
+
+    def _close(self, job: Job, *, claim: bool = False) -> None:
+        """Persist the outcome, then audit it.
+
+        The result goes first: if the server dies in between, the next one finds the outcome
+        instead of inventing another. claim=True (closing someone else's job) lets exactly one
+        server record it; the others adopt that record.
+        """
+        if job.record:
+            result = {
+                "status": job.status,
+                "returncode": job.returncode,
+                "ended": _iso(job.ended),
+                "ended_epoch": job.ended,
+                "duration_s": job.duration,
+                "error": job.error,
+                "recovered": job.recovered,
+            }
+            try:
+                if not _write_json(job.dir / "result.json", result, exclusive=claim):
+                    self._apply_result(job, _read_json(job.dir / "result.json") or {})
+                    job.finished.set()
+                    return
+            except OSError as exc:
+                log.warning("could not write result.json: %s", exc)
         self._audit("end", job)
         job.finished.set()
 
@@ -275,6 +420,8 @@ class JobManager:
                 stderr_bytes=err_bytes,
                 stderr_sha256=err_sha,
             )
+            if job.recovered:
+                rec["recovered"] = True
         if job.error:
             rec["error"] = job.error
         try:
@@ -282,6 +429,134 @@ class JobManager:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except OSError as exc:
             log.warning("could not write audit log: %s", exc)
+
+    # --- jobs from earlier servers -------------------------------------------------------
+
+    def recover(self) -> None:
+        """Index what earlier servers left unfinished: still running, or ended unrecorded."""
+        for job_dir in sorted((self.home / "jobs").iterdir()):
+            if (
+                job_dir.name in self.jobs
+                or (job_dir / "result.json").exists()
+                or not (job_dir / "process.json").exists()
+            ):
+                continue
+            job = self._load(job_dir.name)
+            if job is not None:
+                self.jobs[job.id] = job
+                self._refresh(job)
+
+    def _load(self, job_id: str) -> Job | None:
+        if not JOB_ID.fullmatch(job_id):  # also keeps model-supplied ids inside jobs/
+            return None
+        job_dir = self.home / "jobs" / job_id
+        meta = _read_json(job_dir / "command.json")
+        if meta is None:
+            return None
+        command = meta.get("command", "")
+        if isinstance(command, list):
+            command = [str(part) for part in command]
+        elif not isinstance(command, str):
+            command = str(command)
+        started_iso = str(meta.get("started") or "")
+        job = Job(
+            id=job_id,
+            tool=str(meta.get("tool") or "?"),
+            command=command,
+            cwd=str(meta.get("cwd") or ""),
+            dir=job_dir,
+            started=_epoch(started_iso) or (job_dir / "command.json").stat().st_mtime,
+            started_iso=started_iso,
+            recovered=True,
+        )
+        job.identity = _read_json(job_dir / "process.json")
+        if job.identity is not None and isinstance(job.identity.get("pid"), int):
+            job.pid = job.identity["pid"]
+        result = _read_json(job_dir / "result.json")
+        if result is not None:
+            self._apply_result(job, result)
+            job.finished.set()
+        elif job.identity is None:
+            self._apply_legacy(job)
+            job.finished.set()
+        return job  # unfinished with an identity: _refresh decides whether it still runs
+
+    def _apply_result(self, job: Job, result: dict[str, Any]) -> None:
+        job.status = str(result.get("status") or UNKNOWN)
+        returncode = result.get("returncode")
+        job.returncode = returncode if isinstance(returncode, int) else None
+        ended = result.get("ended_epoch")
+        job.ended = float(ended) if isinstance(ended, (int, float)) else None
+        if result.get("error"):
+            job.error = str(result["error"])
+
+    def _apply_legacy(self, job: Job) -> None:
+        """Older versions wrote no result.json: the audit log is the only record of the end."""
+        if self._legacy_ends is None:
+            self._legacy_ends = {}
+            try:
+                with (self.home / "audit.jsonl").open(encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(rec, dict) and rec.get("event") == "end":
+                            self._legacy_ends[str(rec.get("job_id"))] = rec
+            except OSError:
+                pass
+        end = self._legacy_ends.get(job.id)
+        if end is None:
+            job.status = UNKNOWN
+            return
+        duration = end.get("duration_s")
+        self._apply_result(job, {
+            "status": end.get("status"),
+            "returncode": end.get("returncode"),
+            "ended_epoch": job.started + duration if isinstance(duration, (int, float)) else None,
+            "error": end.get("error"),
+        })
+
+    def _refresh(self, job: Job) -> None:
+        """Re-evaluate a job another server started: it may have ended or lost its supervisor."""
+        if job.finished.is_set() or job.proc is not None or not job.recovered:
+            return
+        result = _read_json(job.dir / "result.json")
+        if result is not None:
+            self._apply_result(job, result)
+            job.finished.set()
+            return
+        if self._job_alive(job) or self._owner_alive(job):
+            return  # still running, or its own server is about to record the end
+        job.status = job.stop_reason or LOST
+        job.ended = None
+        self._close(job, claim=True)
+
+    def _job_alive(self, job: Job) -> bool:
+        """True only when the group provably is the one this job started."""
+        ident = job.identity or {}
+        pid, start = ident.get("pid"), ident.get("proc_start")
+        if not isinstance(pid, int) or pid <= 1 or pid == os.getpgrp() or start is None:
+            return False
+        if self._boot is None or ident.get("boot_id") != self._boot:
+            return False  # rebooted, or no way to tell: that PID now means something else
+        current = _proc_start(pid)
+        if current is not None and current != start:
+            return False  # PID reused by an unrelated process
+        # Leader alive, or gone while its group lives on. Linux doesn't hand out a PID that is
+        # still in use as a process group ID, so a live group with this ID is still ours.
+        return _group_alive(pid)
+
+    def _owner_alive(self, job: Job) -> bool:
+        ident = job.identity or {}
+        pid, start = ident.get("server_pid"), ident.get("server_start")
+        if not isinstance(pid, int) or start is None:
+            return False
+        if self._boot is None or ident.get("boot_id") != self._boot:
+            return False
+        return _proc_start(pid) == start
+
+    # --- reporting ------------------------------------------------------------------------
 
     def output_activity(self, job: Job) -> dict[str, Any]:
         """Report observable file activity; silent/buffered tools may still be working."""
@@ -325,15 +600,34 @@ class JobManager:
             "stderr": stderr,
             "truncated": cut_out or cut_err,
             "job_dir": str(job.dir),
+            "recovered": job.recovered,
             **self.output_activity(job),
         }
         if job.error:
             snap["error"] = job.error
         if job.status == RUNNING:
+            if job.recovered:
+                snap["supervisor"] = "another server" if self._owner_alive(job) else "none"
             snap["hint"] = "still running: use job_wait / job_output, or stop it with job_cancel"
+        elif job.status == LOST:
+            snap["note"] = "ended while no server supervised it: exit code and end time unknown"
+        elif job.status == UNKNOWN:
+            snap["note"] = "left by an older version without a record of how it ended"
         return snap
 
-    def summary(self) -> list[dict[str, Any]]:
+    def summary(self, history: int = 0) -> list[dict[str, Any]]:
+        """This session's jobs plus adopted ones; history=N adds N earlier jobs from disk."""
+        for job in list(self.jobs.values()):
+            self._refresh(job)
+        jobs = list(self.jobs.values())
+        if history > 0:
+            names = sorted(p.name for p in (self.home / "jobs").iterdir() if p.is_dir())
+            earlier = [n for n in names if n not in self.jobs][-history:]
+            for name in earlier:
+                job = self._load(name)
+                if job is not None:
+                    self._refresh(job)
+                    jobs.append(job)
         return [
             {
                 "job_id": j.id,
@@ -343,6 +637,7 @@ class JobManager:
                 "started": j.started_iso,
                 "duration_s": j.duration,
                 "command": j.command_line[:200],
+                "recovered": j.recovered,
             }
-            for j in self.jobs.values()
+            for j in sorted(jobs, key=lambda j: j.id)
         ]

@@ -130,3 +130,20 @@ def test_job_wait_caps_wait_and_rejects_unknown_jobs(config, monkeypatch):
 
     assert asyncio.run(go())["status"] == "done"
     assert observed == [110]
+
+
+def test_jobs_of_an_earlier_session_are_reachable_through_the_tools(config):
+    _, first = build_server(config)
+    started = asyncio.run(first.launch("echo from-before", "run", wait=10))
+    server, _ = build_server(config)  # a new session: fresh process, same home
+
+    async def go():
+        status = await server.call_tool("job_status", {"job_id": started["job_id"]})
+        listed = await server.call_tool("job_list", {"history": 3})
+        with pytest.raises(ToolError, match="history must be between"):
+            await server.call_tool("job_list", {"history": -1})
+        return status, listed
+
+    status, listed = asyncio.run(go())
+    assert "from-before" in str(status)
+    assert started["job_id"] in str(listed)
