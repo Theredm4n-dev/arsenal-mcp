@@ -283,6 +283,32 @@ class JobManager:
         except OSError as exc:
             log.warning("could not write audit log: %s", exc)
 
+    def output_activity(self, job: Job) -> dict[str, Any]:
+        """Report observable file activity; silent/buffered tools may still be working."""
+        sizes = {}
+        writes = []
+        for stream, path in (("stdout", job.stdout_path), ("stderr", job.stderr_path)):
+            try:
+                stat = path.stat()
+            except FileNotFoundError:
+                sizes[f"{stream}_bytes"] = 0
+                continue
+            sizes[f"{stream}_bytes"] = stat.st_size
+            if stat.st_size:
+                writes.append(stat.st_mtime)
+        last_write = max(writes) if writes else None
+        observed_at = job.ended if job.ended is not None else time.time()
+        return {
+            **sizes,
+            "last_output_at": (
+                datetime.fromtimestamp(last_write).astimezone().isoformat(timespec="seconds")
+                if last_write is not None else None
+            ),
+            "output_idle_s": (
+                round(max(0.0, observed_at - last_write), 2) if last_write is not None else None
+            ),
+        }
+
     def snapshot(self, job: Job, limit: int) -> dict[str, Any]:
         stdout, cut_out = excerpt(job.stdout_path, limit)
         stderr, cut_err = excerpt(job.stderr_path, max(limit // 2, 1) if limit > 0 else 0)
@@ -290,6 +316,7 @@ class JobManager:
             "job_id": job.id,
             "tool": job.tool,
             "status": job.status,
+            "pid": job.pid,
             "returncode": job.returncode,
             "started": job.started_iso,
             "duration_s": job.duration,
@@ -298,11 +325,12 @@ class JobManager:
             "stderr": stderr,
             "truncated": cut_out or cut_err,
             "job_dir": str(job.dir),
+            **self.output_activity(job),
         }
         if job.error:
             snap["error"] = job.error
         if job.status == RUNNING:
-            snap["hint"] = "still running: poll job_status / job_output, or stop it with job_cancel"
+            snap["hint"] = "still running: use job_wait / job_output, or stop it with job_cancel"
         return snap
 
     def summary(self) -> list[dict[str, Any]]:

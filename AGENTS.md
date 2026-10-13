@@ -7,7 +7,7 @@ Guide for coding agents (Codex, Claude Code, ...) working on this repository.
 `arsenal-mcp`: an MCP server that gives any MCP client a shell and security tooling on a
 Linux box, with background jobs, clean output and an audit log. Read
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) before changing anything in `jobs.py` or
-`server.py`. The decisions there (D1–D8) are deliberate.
+`server.py`. The decisions there (D1–D10) are deliberate.
 
 ## Layout
 

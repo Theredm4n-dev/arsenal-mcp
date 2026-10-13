@@ -78,6 +78,19 @@ guardrails, if ever added, are opt-in.
 Every job is logged with a local timestamp including its UTC offset, the exact command,
 exit code and output hashes, so findings can be tied to precise requests.
 
+**D9: Call waiting and job lifetime are separate.**
+The MCP layer validates and caps waits at 110 seconds before starting a job. `job_wait`
+uses the same cap and waits on the existing completion event. It never starts a shell or
+cancels a job merely because its wait expires. The core supervisor still owns the job's
+timeout. *Trade-off:* clients with shorter deadlines must request a smaller wait.
+
+**D10: Report activity without inventing progress.**
+Snapshots use the output files' sizes and latest nonempty modification time, alongside PID
+and elapsed time. No sampler processes or unbounded output reads are needed. *Trade-off:*
+buffered/silent tools may be working without observable output. These fields are not a
+heartbeat or a completion percentage. They are observations of mutable local files, not
+authenticated telemetry.
+
 ## Testing strategy
 
 - `tests/test_jobs.py`: engine behaviour against real processes, including the regression

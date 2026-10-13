@@ -64,13 +64,29 @@ args = ["-T", "user@attackbox", "~/.local/bin/arsenal-mcp"]
 |---|---|
 | `run` | Any shell command: pipes, redirects, scripts, anything installed |
 | `nmap`, `ffuf`, `nuclei`, `httpx`, `subfinder`, `katana`, `gobuster`, `feroxbuster`, `whatweb`, `wafw00f`, `nikto`, `wpscan`, `sqlmap`, `hydra` | Typed shortcuts with low-noise defaults. Only the ones installed show up |
-| `job_status` / `job_output` / `job_cancel` / `job_list` | Follow, page through, or stop background jobs |
+| `job_wait` / `job_status` / `job_output` / `job_cancel` / `job_list` | Wait for, inspect, page through, or stop background jobs |
 | `health` | Self-test of the engine plus which tools are installed |
 | `egress_info` | Interfaces, route to the internet, public IP: check your VPN before you start |
 
 Every command call waits up to `wait` seconds (default 60). If the command is still running,
 you get `status: "running"` and a `job_id` while it keeps going. Shortcut tools take `target`,
 `args` (appended to the defaults) and `replace_defaults`.
+
+Call waits are capped at **110 seconds**, including `ARSENAL_WAIT` and `job_wait`. This
+leaves headroom below the client timeout observed during testing; it is not an MCP protocol
+limit. A client with a shorter deadline should use a smaller wait. Negative or non-finite
+waits are rejected before launching a command. `wait=0` returns immediately after launch.
+
+Use `job_wait(job_id, seconds=60)` to wait for an existing job without a polling shell loop.
+It returns immediately when the job finishes. Reaching a call's wait limit does **not** kill
+the job: its `timeout`, `job_cancel`, or server shutdown controls its lifetime. By default,
+closing the MCP server stops its running jobs (`ARSENAL_KILL_ON_EXIT=1`).
+
+Job snapshots include PID, elapsed seconds, raw stdout/stderr byte counts, `last_output_at`
+(with UTC offset), and `output_idle_s`. These report observable output activity, not a
+completion percentage. Silent tools and buffered output can make an active job look quiet.
+The last-output fields are null until either stream has content; elapsed/idle values stop
+advancing when the job ends. Use `job_output` for the full output, including stderr progress.
 
 ## Add your own tools
 
@@ -103,7 +119,7 @@ All optional, via environment variables:
 
 | Variable | Default | |
 |---|---|---|
-| `ARSENAL_WAIT` | `60` | Seconds a call waits before returning a job id |
+| `ARSENAL_WAIT` | `60` | Seconds a call waits before returning a job id; capped at 110 |
 | `ARSENAL_TIMEOUT` | `0` | Hard kill per job, in seconds (0 = no limit) |
 | `ARSENAL_MAX_OUTPUT` | `20000` | Characters of stdout returned inline (0 = no cap) |
 | `ARSENAL_HOME` | `~/.local/share/arsenal-mcp` | Job logs and `audit.jsonl` |
@@ -138,6 +154,11 @@ What it does for you:
 What it doesn't do: anyone who can start it has a shell as that user. That's the point, so
 guard the SSH key. An LLM reading hostile pages can still be prompt-injected. Your client's
 approval settings are the real control over what it runs.
+
+Scope enforcement, request budgets and a VPN kill switch are **not implemented**. The
+[opt-in controls design](docs/CONTROLLED-MODE.md) describes the proposed boundary and its
+acceptance tests. `egress_info` is an observation, not network enforcement, and output hashes
+alone do not make the audit log tamper-proof.
 
 ## Legal
 

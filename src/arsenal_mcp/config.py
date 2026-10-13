@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
+
+MAX_WAIT_SECONDS = 110.0
+
+
+def bounded_wait(seconds: float) -> float:
+    """Return control before common client timeouts; never change the job's lifetime."""
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("wait must be a finite, non-negative number of seconds")
+    return min(seconds, MAX_WAIT_SECONDS)
 
 
 def _xdg(var: str, fallback: str) -> Path:
@@ -45,7 +55,13 @@ class Config:
 
     @classmethod
     def from_env(cls) -> Config:
-        home = os.environ.get("ARSENAL_HOME") or _xdg("XDG_DATA_HOME", ".local/share") / "arsenal-mcp"
+        try:
+            wait = bounded_wait(_number("ARSENAL_WAIT", 60))
+        except ValueError as exc:
+            raise SystemExit(f"ARSENAL_WAIT: {exc}") from None
+        home = os.environ.get("ARSENAL_HOME") or (
+            _xdg("XDG_DATA_HOME", ".local/share") / "arsenal-mcp"
+        )
         tools = os.environ.get("ARSENAL_TOOLS")
         default_tools = _xdg("XDG_CONFIG_HOME", ".config") / "arsenal-mcp" / "tools.toml"
         if tools:
@@ -56,7 +72,7 @@ class Config:
             home=Path(home).expanduser(),
             workdir=Path(os.environ.get("ARSENAL_WORKDIR") or Path.home()).expanduser(),
             shell=os.environ.get("ARSENAL_SHELL") or shutil.which("bash") or "/bin/sh",
-            wait=_number("ARSENAL_WAIT", 60),
+            wait=wait,
             timeout=_number("ARSENAL_TIMEOUT", 0),
             max_output=int(_number("ARSENAL_MAX_OUTPUT", 20000)),
             audit=_flag("ARSENAL_AUDIT", True),

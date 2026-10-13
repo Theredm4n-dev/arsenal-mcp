@@ -163,3 +163,34 @@ def test_unrecorded_jobs_stay_out_of_registry_and_audit(mgr):
     assert job.id not in mgr.jobs
     assert not (mgr.home / "audit.jsonl").exists()
     shutil.rmtree(job.dir)
+
+
+def test_activity_reports_both_streams_and_keeps_finished_values_stable(mgr):
+    job, snap = run_job(mgr, "printf hello; printf err >&2")
+    assert snap["pid"] == job.pid
+    assert snap["stdout_bytes"] == 5
+    assert snap["stderr_bytes"] == 3
+    assert snap["last_output_at"][-6] in "+-"
+    assert snap["output_idle_s"] >= 0
+    assert mgr.snapshot(job, 1000) == snap
+
+
+def test_activity_does_not_invent_output_for_a_silent_running_job(mgr):
+    async def go():
+        job = await mgr.start("sleep 0.2", "test", cwd=mgr.home)
+        snap = mgr.snapshot(job, 1000)
+        await mgr.wait(job, 10)
+        return snap
+
+    snap = asyncio.run(go())
+    assert snap["status"] == "running"
+    assert snap["stdout_bytes"] == snap["stderr_bytes"] == 0
+    assert snap["last_output_at"] is None
+    assert snap["output_idle_s"] is None
+
+
+def test_activity_still_reports_bytes_when_output_is_truncated(mgr):
+    _, snap = run_job(mgr, [sys.executable, "-c", "print('x' * 10000, end='')"])
+    assert snap["truncated"] is True
+    assert snap["stdout_bytes"] == 10000
+    assert len(snap["stdout"]) < snap["stdout_bytes"]
