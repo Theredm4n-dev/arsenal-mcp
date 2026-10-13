@@ -104,7 +104,9 @@ N most recent earlier jobs. A new server also picks up what the previous one lef
 
 Before signalling a recovered job, the server checks the boot ID and the process start time,
 so a recycled PID or a reboot never gets an unrelated process killed. `ARSENAL_KILL_ON_EXIT`
-only stops jobs the exiting server started itself.
+only stops jobs the exiting server started itself. With `ARSENAL_KILL_ON_EXIT=0`, jobs keep
+running however the session ends (client disconnect, SIGTERM, SIGHUP) and the next server
+adopts them.
 
 ## Add your own tools
 

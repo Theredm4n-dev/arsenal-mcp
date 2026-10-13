@@ -102,7 +102,8 @@ process group ID). Anything unverifiable is never signalled. A job whose server 
 that ended unobserved is closed as `lost` with no exit code or end time; an atomic exclusive
 write of `result.json` lets exactly one server record it. Jobs of another live server are
 shown, but that server records their end. `ARSENAL_KILL_ON_EXIT` applies only to jobs the
-exiting server spawned. *Trade-off:* Linux `/proc` only; the job ID format is validated
+exiting server spawned, on every exit path: stdin EOF tears down the event loop, which cancels
+the supervisors, and they kill (and record) their group only when the flag is on. *Trade-off:* Linux `/proc` only; the job ID format is validated
 before touching the filesystem; output of adopted jobs has no exit code.
 
 ## Testing strategy

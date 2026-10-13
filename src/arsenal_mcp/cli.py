@@ -63,3 +63,8 @@ def main(argv: list[str] | None = None) -> None:
         # stdin closed (client or SSH went away): don't leave scans running unattended
         if config.kill_on_exit:
             arsenal.jobs.kill_all_sync()
+    if not config.kill_on_exit:
+        # Skip interpreter teardown: garbage-collected asyncio subprocess transports kill
+        # children that are still running, which would defeat ARSENAL_KILL_ON_EXIT=0.
+        sys.stderr.flush()
+        os._exit(0)

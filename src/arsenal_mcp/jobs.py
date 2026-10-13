@@ -165,11 +165,20 @@ class Job:
 
 
 class JobManager:
-    def __init__(self, home: Path, shell: str, *, audit: bool = True, grace: float = 5.0) -> None:
+    def __init__(
+        self,
+        home: Path,
+        shell: str,
+        *,
+        audit: bool = True,
+        grace: float = 5.0,
+        kill_on_exit: bool = True,
+    ) -> None:
         self.home = home
         self.shell = shell
         self.audit = audit
         self.grace = grace
+        self.kill_on_exit = kill_on_exit
         self.jobs: dict[str, Job] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._boot = _boot_id()
@@ -274,8 +283,11 @@ class JobManager:
             job.stop_reason = job.stop_reason or "timeout"
             await self._terminate(job)
         except asyncio.CancelledError:
-            # the event loop is going away: never leave the tree behind
-            _signal_group(job.pid, signal.SIGKILL)
+            # The event loop is going away (the client closed stdin). Unless the operator asked
+            # for jobs to outlive the session, never leave the tree behind, and say so.
+            if self.kill_on_exit:
+                _signal_group(job.pid, signal.SIGKILL)
+                self._finish(job, status="killed_on_exit")
             raise
         await self._sweep(job.pid)
         self._finish(job)

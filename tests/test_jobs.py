@@ -360,3 +360,33 @@ def test_jobs_from_older_versions_fall_back_to_the_audit_log(tmp_path):
 def test_job_ids_from_the_client_cannot_leave_the_jobs_dir(mgr, bad):
     with pytest.raises(LookupError, match="unknown job_id"):
         mgr.get(bad)
+
+
+@pytest.mark.parametrize("kill_on_exit", [True, False])
+def test_loop_teardown_honours_kill_on_exit(tmp_path, kill_on_exit):
+    # regression: the end of asyncio.run() (a client closing stdin) killed jobs even with
+    # ARSENAL_KILL_ON_EXIT=0, and recorded nothing when it did
+    home = tmp_path / "home"
+    mgr = JobManager(home, SHELL, kill_on_exit=kill_on_exit)
+
+    async def go():
+        job = await mgr.start("sleep 300", "test", cwd=home)
+        await asyncio.sleep(0.2)
+        return job
+
+    job = asyncio.run(go())
+    try:
+        if kill_on_exit:
+            assert gone(job.pid)
+            assert job.status == "killed_on_exit"
+            assert [e["status"] for e in audit_ends(home)] == ["killed_on_exit"]
+        else:
+            assert not gone(job.pid, within=0.3)
+            assert job.status == "running"
+            assert JobManager(home, SHELL).jobs[job.id].status == "running"
+    finally:
+        kill_group(job.pid)
+        try:
+            os.waitpid(job.pid, 0)
+        except ChildProcessError:
+            pass

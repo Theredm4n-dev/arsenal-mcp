@@ -48,7 +48,9 @@ class Arsenal:
 
     def __init__(self, config: Config) -> None:
         self.config = config
-        self.jobs = JobManager(config.home, config.shell, audit=config.audit)
+        self.jobs = JobManager(
+            config.home, config.shell, audit=config.audit, kill_on_exit=config.kill_on_exit
+        )
         self.catalog = load_catalog(config.tools_file)
 
     async def launch(
