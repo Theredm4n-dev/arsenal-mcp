@@ -9,7 +9,7 @@ description = "Plug any AI into a full offensive-security workstation over MCP. 
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["mcp>=1.10"]
+dependencies = ["mcp>=1.10,<2"]
 keywords = ["mcp", "pentest", "bug-bounty", "kali", "red-team", "llm"]
 classifiers = [
     "Operating System :: POSIX :: Linux",
