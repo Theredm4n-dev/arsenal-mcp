@@ -1,4 +1,14 @@
-# arsenal-mcp
+<h1 align="center">
+  <img src="docs/assets/banner.svg" width="100%" alt="arsenal-mcp: an MCP session where the AI starts an nmap job, waits on it with job_wait and gets the result recorded in audit.jsonl">
+</h1>
+
+<p align="center">
+  <a href="https://github.com/Theredm4n-dev/arsenal-mcp/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Theredm4n-dev/arsenal-mcp/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&amp;logoColor=white">
+  <img alt="Transport: MCP over stdio" src="https://img.shields.io/badge/MCP-stdio-6e40c9">
+  <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&amp;logoColor=black">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-3fb950"></a>
+</p>
 
 **Plug any AI into a full offensive-security workstation.** Claude, Codex, Gemini, Cursor, a
 local model: if it speaks [MCP](https://modelcontextprotocol.io), it gets a real shell on your
@@ -6,6 +16,13 @@ Kali / Parrot / any Linux box, long-running jobs, clean output and an evidence l
 
 No allowlists, no blocked tools, no "are you sure?". The project doesn't decide what you may
 test. Your program's rules and the law do. You're the operator.
+
+> [!WARNING]
+> Your AI gets a real shell. Anything it reads from a target (pages, banners, DNS records,
+> file contents) can carry instructions aimed at the model. Run arsenal-mcp on a disposable VM
+> or VPS with a snapshot, never on your daily machine, and remember that your MCP client's
+> approval settings are what decides which commands run without you. See
+> [Security model](#security-model).
 
 ## Why another Kali MCP
 
@@ -19,12 +36,34 @@ test. Your program's rules and the law do. You're the operator.
 | Network exposure | HTTP API on `localhost:5000`, often no auth | **no listening port**: stdio, reached over SSH |
 | Adding a tool | edit Python on both sides | 4 lines of TOML |
 
+## How it works
+
+```mermaid
+flowchart LR
+    client["MCP client<br/>Claude Code · Codex · Cursor · ..."]
+    server["arsenal-mcp<br/>(no listening port)"]
+    tools["nmap · ffuf · bash -c ...<br/>own session + process group"]
+    logs[("job dir<br/>stdout.log · stderr.log")]
+    audit[("audit.jsonl<br/>command · exit code · SHA-256")]
+
+    client -- "JSON-RPC over stdio (ssh -T)" --> server
+    server -- "spawn, stdin = /dev/null" --> tools
+    tools -- "output straight to files" --> logs
+    server -- "start / end records" --> audit
+    server -. "still running? job_id<br/>job_wait · job_output" .-> client
+```
+
+Details and the reasoning behind each choice: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Quick start
+
+You need a Linux attack box with Python 3.11+ and `pipx`, and any MCP client on the machine
+you work from.
 
 ### 1. Install on the attack box
 
 ```bash
-pipx install git+https://github.com/<you>/arsenal-mcp
+pipx install git+https://github.com/Theredm4n-dev/arsenal-mcp
 arsenal-mcp --self-test     # exercises the real execution path
 arsenal-mcp --list-tools    # [x] = installed and exposed
 ```
@@ -179,6 +218,13 @@ Scope enforcement, request budgets and a VPN kill switch are **not implemented**
 [opt-in controls design](docs/CONTROLLED-MODE.md) describes the proposed boundary and its
 acceptance tests. `egress_info` is an observation, not network enforcement, and output hashes
 alone do not make the audit log tamper-proof.
+
+## Roadmap
+
+- Per-host cooldown and a lock for single-use resources (one VPN profile, one test account).
+- Opt-in controlled mode: engagement scope, request budgets and egress checks
+  ([design](docs/CONTROLLED-MODE.md)).
+- Support for version 2 of the MCP Python SDK (pinned below 2.0 for now).
 
 ## Legal
 
